@@ -1,8 +1,9 @@
 name: Email availability summary
 on:
   schedule:
-    - cron: '0 6 * * 1'
-    - cron: '10 6 * * 1'
+    # Monday 11:00 and 11:10 Singapore time (UTC+8).
+    - cron: '0 3 * * 1'
+    - cron: '10 3 * * 1'
     - cron: '0 13 * * 4'
     - cron: '10 13 * * 4'
   workflow_dispatch:
