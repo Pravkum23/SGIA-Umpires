@@ -27,3 +27,55 @@ jobs:
       - run: python -m src.availability_schedule
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+
+  email-catchup:
+    # Separate fallback on the already-running availability workflow.
+    # Actual Singapore time is checked so delayed cron runs remain safe.
+    if: github.event_name == 'schedule' && vars.SGIA_EMAIL_ENABLED != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: availability-summary
+      cancel-in-progress: false
+    steps:
+      - name: Check whether a digest is due
+        id: due
+        shell: bash
+        run: |
+          day=$(TZ=Asia/Singapore date +%u)
+          hour=$(TZ=Asia/Singapore date +%H)
+          case "$day" in
+            1|4)
+              if [ "$((10#$hour))" -lt 11 ]; then exit 0; fi
+              ;;
+            2)
+              # Last catch-up before the Tuesday evening fixture.
+              if [ "$((10#$hour))" -ge 17 ]; then exit 0; fi
+              ;;
+            5)
+              # Friday catch-up for the weekend fixtures.
+              ;;
+            *) exit 0 ;;
+          esac
+          case "$day" in
+            1|2) echo "period=weekdays" >> "$GITHUB_OUTPUT" ;;
+            4|5) echo "period=weekend" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - uses: actions/checkout@v4
+        if: steps.due.outputs.period != ''
+      - uses: actions/setup-python@v5
+        if: steps.due.outputs.period != ''
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'SQLAlchemy>=2.0,<3' 'psycopg2-binary>=2.9,<3'
+        if: steps.due.outputs.period != ''
+      - name: Send only if no delivery reservation exists
+        if: steps.due.outputs.period != ''
+        run: python -m src.availability_digest
+        env:
+          DIGEST_CHANNEL: email
+          DIGEST_PERIOD: ${{ steps.due.outputs.period }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          EMAIL_TO: kumprav001@gmail.com
+          SMTP_USER: ${{ vars.SMTP_USER || 'kumprav001@gmail.com' }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
