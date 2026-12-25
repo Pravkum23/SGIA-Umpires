@@ -14,6 +14,7 @@ from sqlalchemy import text
 
 from src.allocation import allocation_message, propose
 from src.allocation_scope import current_allocation_summary, published_allocation_cycles
+from src.allocation_paste import preview_allocations
 from src.board import BOARD_COLUMNS, allocation_board, allocation_board_csv, allocation_board_png, allocation_review, confirm_all_proposed, confirmed_allocation_board, save_allocation_board, save_allocation_review
 from src.db import get_engine, initialize, rows, save_vote
 from src.fixtures import (
@@ -853,55 +854,86 @@ def render_admin(db):
         if not review_rows:
             st.info("No upcoming matches are awaiting allocation for these dates.")
         else:
+            paste_scope = f"{tournament}_{start.date()}_{period}"
+            paste_preview_key = f"allocation_paste_preview_{paste_scope}"
+            notice = st.session_state.pop("allocation_paste_notice", None)
+            if notice:
+                st.success(notice)
+            with st.expander("Paste allocations", expanded=paste_preview_key in st.session_state):
+                with st.form(f"allocation_paste_{paste_scope}"):
+                    pasted = st.text_area(
+                        "One match per line, in umpire 1, umpire 2, scorer order",
+                        placeholder="Sat 11 AM Umpire Name, Umpire Name, Scorer Name",
+                        height=180,
+                    )
+                    if st.form_submit_button("Preview allocations"):
+                        st.session_state[paste_preview_key] = pasted
+                if paste_preview_key in st.session_state:
+                    records, errors = preview_allocations(st.session_state[paste_preview_key], review_rows, active_people)
+                    for error in errors:
+                        st.error(error)
+                    if records:
+                        columns = ["Date", "Time", "Team 1", "Team 2", "Umpire 1", "Umpire 2", "Scorer"]
+                        st.dataframe(pd.DataFrame(records)[columns], hide_index=True, use_container_width=True)
+                    if st.button("Save and confirm preview", disabled=bool(errors), type="primary"):
+                        try:
+                            save_allocation_review(db, records, confirm=True)
+                        except ValueError as error:
+                            st.error(str(error))
+                        else:
+                            del st.session_state[paste_preview_key]
+                            st.session_state["allocation_paste_notice"] = f"Saved and confirmed {len(records)} match allocations. Publish them from Schedule."
+                            st.rerun()
             desktop_frame = pd.DataFrame(review_rows)
             with st.container(key="desktop_allocation_review"):
                 st.markdown("#### Fixture allocation table")
-                edited_review = st.data_editor(
-                    desktop_frame,
-                    hide_index=True,
-                    use_container_width=True,
-                    disabled=["fixture_id", "Date", "Time", "Team 1", "Team 2", "Reason", "Status", "Actions"],
-                    column_config={
-                        "fixture_id": None,
-                        "Umpire 1": st.column_config.SelectboxColumn("Umpire 1", options=umpire_names, required=True),
-                        "Umpire 2": st.column_config.SelectboxColumn("Umpire 2", options=umpire_names, required=True),
-                        "Scorer": st.column_config.SelectboxColumn("Scorer", options=scorer_names, required=True),
-                    },
-                    key=f"allocation_review_table_{tournament}_{day}_{period}_{tuple(r['fixture_id'] for r in review_rows)}",
-                )
-                edited_records = edited_review.to_dict("records")
-                action_labels = [f"{record['Date']} · {record['Time']} · {record['Team 1']} vs {record['Team 2']}" for record in edited_records]
-                selected_label = st.selectbox("Fixture for row action", action_labels)
-                selected_record = edited_records[action_labels.index(selected_label)]
-                save_row, confirm_row, save_all, confirm_visible = st.columns(4)
-                if save_row.button("Save row", key="desktop_save_review_row", use_container_width=True):
-                    try:
-                        save_allocation_review(db, [selected_record], confirm=False)
-                        st.success("Selected row saved.")
-                        st.rerun()
-                    except ValueError as error:
-                        st.error(str(error))
-                if confirm_row.button("Confirm row", key="desktop_confirm_review_row", use_container_width=True):
-                    try:
-                        save_allocation_review(db, [selected_record], confirm=True)
-                        st.success("Selected row confirmed.")
-                        st.rerun()
-                    except ValueError as error:
-                        st.error(str(error))
-                if save_all.button("Save all visible", use_container_width=True):
-                    try:
-                        save_allocation_review(db, edited_records, confirm=False)
-                        st.success("Visible allocation rows saved.")
-                        st.rerun()
-                    except ValueError as error:
-                        st.error(str(error))
-                if confirm_visible.button("Confirm all visible", use_container_width=True):
-                    try:
-                        save_allocation_review(db, edited_records, confirm=True)
-                        st.success("Visible allocation rows confirmed.")
-                        st.rerun()
-                    except ValueError as error:
-                        st.error(str(error))
+                with st.form("desktop_allocation_edit_form"):
+                    edited_review = st.data_editor(
+                        desktop_frame,
+                        hide_index=True,
+                        use_container_width=True,
+                        disabled=["fixture_id", "Date", "Time", "Team 1", "Team 2", "Reason", "Status", "Actions"],
+                        column_config={
+                            "fixture_id": None,
+                            "Umpire 1": st.column_config.SelectboxColumn("Umpire 1", options=umpire_names, required=True),
+                            "Umpire 2": st.column_config.SelectboxColumn("Umpire 2", options=umpire_names, required=True),
+                            "Scorer": st.column_config.SelectboxColumn("Scorer", options=scorer_names, required=True),
+                        },
+                        key=f"allocation_review_table_{tournament}_{day}_{period}_{tuple(r['fixture_id'] for r in review_rows)}",
+                    )
+                    edited_records = edited_review.to_dict("records")
+                    action_labels = [f"{record['Date']} · {record['Time']} · {record['Team 1']} vs {record['Team 2']}" for record in edited_records]
+                    selected_label = st.selectbox("Fixture for row action", action_labels)
+                    selected_record = edited_records[action_labels.index(selected_label)]
+                    save_row, confirm_row, save_all, confirm_visible = st.columns(4)
+                    if save_row.form_submit_button("Save row", use_container_width=True):
+                        try:
+                            save_allocation_review(db, [selected_record], confirm=False)
+                            st.success("Selected row saved.")
+                            st.rerun()
+                        except ValueError as error:
+                            st.error(str(error))
+                    if confirm_row.form_submit_button("Confirm row", use_container_width=True):
+                        try:
+                            save_allocation_review(db, [selected_record], confirm=True)
+                            st.success("Selected row confirmed.")
+                            st.rerun()
+                        except ValueError as error:
+                            st.error(str(error))
+                    if save_all.form_submit_button("Save all visible", use_container_width=True):
+                        try:
+                            save_allocation_review(db, edited_records, confirm=False)
+                            st.success("Visible allocation rows saved.")
+                            st.rerun()
+                        except ValueError as error:
+                            st.error(str(error))
+                    if confirm_visible.form_submit_button("Confirm all visible", use_container_width=True):
+                        try:
+                            save_allocation_review(db, edited_records, confirm=True)
+                            st.success("Visible allocation rows confirmed.")
+                            st.rerun()
+                        except ValueError as error:
+                            st.error(str(error))
             with st.container(key="mobile_allocation_review"):
                 for review in review_rows:
                     with st.container(border=True):
